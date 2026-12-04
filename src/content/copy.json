@@ -536,6 +536,8 @@
       "prevReps": "× {reps}",
       "setWeightLabel": "Set {n} weight",
       "setRepsLabel": "Set {n} reps",
+      "addSet": "+ Add set",
+      "removeSet": "Remove extra set",
       "howToDoThis": "How to do this",
       "needAlternative": "Need an alternative?",
       "videoTitle": "{name} technique video",
