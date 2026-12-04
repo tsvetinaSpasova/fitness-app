@@ -53,10 +53,15 @@ The running services belong to the app's owner (Supabase org and Vercel team bot
 
 ## Issue bot
 
-`.github/workflows/issue-bot.yml` runs daily at 03:00 UTC. For each open issue opened by the owner (`8dimitar`), Claude implements it with e2e tests. A separate job then checks the change, applies any new migration to test, runs lint, build and the full e2e suite, applies the migration to prod, merges and deploys. It never merges if any of that fails.
+`.github/workflows/issue-bot.yml` reacts to the owner (`8dimitar`) opening an issue or commenting on one, plus a nightly sweep at 03:00 UTC for anything missed.
 
-- `bot:question`: Claude asked the owner something; picked up again once he replies.
-- `bot:stuck`: needs the developer. Remove the label to retry.
+1. Claude implements the issue with e2e tests on a PR branch `bot/issue-N`. A separate job checks the change, applies any new migration to **test**, and runs lint, build and the full e2e suite.
+2. It deploys a **Vercel preview** (Preview env vars point at the test Supabase project, so he tries it with the demo accounts) and comments the link on the issue.
+3. He replies with feedback (Claude updates the PR and posts a new preview) or **"approve"**: the bot merges main into the branch, reruns every check, applies the migration to **prod**, merges and deploys production.
+
+- `bot:question`: Claude asked the owner something; his reply continues it.
+- `bot:preview`: a preview is waiting for his feedback or approval.
+- `bot:stuck`: needs the developer. Remove the label to retry from his latest comment.
 - The bot may only add purely additive migrations (`.github/issue-bot/check-migration.mjs`). Anything that drops, renames, rewrites rows or changes access to existing tables is handed to the developer, because prod has no backups.
 - Secrets: `CLAUDE_CODE_OAUTH_TOKEN`, `TEST_SUPABASE_URL`, `TEST_SUPABASE_ANON_KEY`, `TEST_DATABASE_URL`, `PROD_DATABASE_URL`. Run it on demand from the Actions tab, optionally for one issue number.
 - Prod auth currently **auto-confirms** signups (Supabase's built-in mailer only delivers to team members). Set up custom SMTP and re-enable email confirmation before opening signups to strangers. If the site gets a custom domain, update the auth site URL and redirect allow-list to match.

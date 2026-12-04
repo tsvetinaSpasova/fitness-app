@@ -1,42 +1,111 @@
-# Daily: Claude implements open issues filed by the app owner, one at a
-# time, and merges each one once lint, build and the full e2e suite pass.
+# Issue bot: Claude implements issues the app owner opens, deploys a preview
+# for him to try, and ships it to production once he replies "approve".
 #
-# Labels the bot uses on an issue:
-#   bot:question  Claude asked the owner something. Picked up again once the
-#                 owner's comment is the latest one on the issue.
-#   bot:stuck     Needs the developer (risky migration, new dependency,
-#                 failed tests...). Skipped until someone removes the label.
+#   He opens an issue          -> implement, test, preview, comment the link
+#   He replies with feedback   -> update the same PR, new preview
+#   He replies "approve"       -> retest on latest main, migrate prod, merge, deploy
+#
+# Labels:
+#   bot:question  Claude asked him something; his next reply continues it.
+#   bot:preview   A preview is waiting for his feedback or approval.
+#   bot:stuck     Needs the developer. Remove the label to let the bot retry.
+#
+# Runs are queued one at a time (they share the test database). GitHub keeps
+# only one waiting run and drops older waiting ones, so a nightly sweep picks
+# up anything that was dropped.
 name: Issue bot
 
 on:
+  issues:
+    types: [opened, unlabeled] # unlabeled: the developer removed bot:stuck to retry
+  issue_comment:
+    types: [created]
   schedule:
-    - cron: "0 3 * * *" # 03:00 UTC daily
+    - cron: "0 3 * * *" # nightly sweep, 03:00 UTC
   workflow_dispatch:
     inputs:
       issue:
-        description: Issue number to work on (blank = pick up all eligible issues)
+        description: Issue number to handle (blank = sweep all of the owner's open issues)
         required: false
       preflight_only:
         description: Only check the database secrets, don't work on issues
         type: boolean
         default: false
 
-# One bot run at a time: runs share the test database and build on each
-# other's merges.
-concurrency:
-  group: issue-bot
-  cancel-in-progress: false
-
 permissions:
   contents: read
 
 env:
-  ISSUE_AUTHOR: ${{ vars.ISSUE_BOT_AUTHOR || '8dimitar' }}
+  OWNER: ${{ vars.ISSUE_BOT_AUTHOR || '8dimitar' }}
 
 jobs:
-  # Read-only. Fails the run before any work if a database secret is wrong,
+  pick:
+    # Cheap filter so comments from anyone else end here. The repo is public.
+    if: >-
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'issues' &&
+        github.event.issue.user.login == (vars.ISSUE_BOT_AUTHOR || '8dimitar') &&
+        (github.event.action == 'opened' || github.event.label.name == 'bot:stuck')) ||
+      (github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
+        github.event.comment.user.login == (vars.ISSUE_BOT_AUTHOR || '8dimitar') &&
+        github.event.issue.user.login == (vars.ISSUE_BOT_AUTHOR || '8dimitar'))
+    runs-on: ubuntu-latest
+    permissions:
+      issues: read
+    outputs:
+      work: ${{ steps.pick.outputs.work }}
+    steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_ISSUE: ${{ github.event.issue.number || inputs.issue }}
+          # A retry (bot:stuck removed, or a manual run for one issue) acts on
+          # the owner's latest words even if the bot has replied since.
+          FORCE: ${{ github.event.action == 'unlabeled' || inputs.issue != '' }}
+          PREFLIGHT_ONLY: ${{ inputs.preflight_only }}
+        run: |
+          if [ "$PREFLIGHT_ONLY" = true ]; then
+            echo "work=[]" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # What to do with one issue, judged from its labels and the latest
+          # comment by the owner or the bot: {issue, action} or nothing.
+          classify() {
+            gh issue view "$1" --json number,state,author,labels,comments |
+              jq -c --arg a "$OWNER" --argjson force "$2" '
+              select(.state == "OPEN" and .author.login == $a)
+              | [.labels[].name] as $l
+              | [.comments[] | select(.author.login == $a or (.author.login | startswith("github-actions")))] as $c
+              | ($c | last) as $last
+              | ([$c[] | select(.author.login == $a)] | last) as $owner_last
+              | def action($m): {issue: .number,
+                  action: (if ($l | index("bot:preview")) and ($m and ($m.body | test("^\\W*approve"; "i")))
+                           then "approve" else "implement" end)};
+                if ($l | index("bot:stuck")) then empty
+                elif $force then action($owner_last)
+                elif ($l | index("bot:question")) or ($l | index("bot:preview")) then
+                  if $last and $last.author.login == $a then action($last) else empty end
+                elif ([$c[] | select(.author.login | startswith("github-actions"))] | length) == 0 then
+                  action(null)
+                else empty end'
+          }
+
+          if [ -n "$EVENT_ISSUE" ]; then
+            work=$(classify "$EVENT_ISSUE" "$FORCE" | jq -sc .)
+          else
+            work=$(gh issue list --author "$OWNER" --state open --limit 50 --json number --jq '.[].number' |
+              sort -n | while read -r n; do classify "$n" false; done | jq -sc '.[:5]')
+          fi
+          echo "Work: $work"
+          echo "work=$work" >> "$GITHUB_OUTPUT"
+
+  # Read-only. Stops the run before any work if a database secret is wrong,
   # e.g. test and prod swapped: only test has the seeded demo coach.
   preflight:
+    needs: pick
+    if: ${{ always() && (needs.pick.outputs.work != '[]' || inputs.preflight_only) && needs.pick.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - env:
@@ -58,54 +127,21 @@ jobs:
           check TEST_DATABASE_URL "$TEST_DATABASE_URL" 1
           check PROD_DATABASE_URL "$PROD_DATABASE_URL" 0
 
-  pick:
-    needs: preflight
-    if: ${{ !inputs.preflight_only }}
-    runs-on: ubuntu-latest
-    permissions:
-      issues: read
-    outputs:
-      issues: ${{ steps.pick.outputs.issues }}
-    steps:
-      - id: pick
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          ONLY: ${{ inputs.issue }}
-        run: |
-          if [ -n "$ONLY" ]; then
-            author=$(gh issue view "$ONLY" --json author --jq .author.login)
-            if [ "$author" != "$ISSUE_AUTHOR" ]; then
-              echo "::error::#$ONLY was opened by $author, not $ISSUE_AUTHOR"
-              exit 1
-            fi
-            echo "issues=[$ONLY]" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # Oldest first, at most 5 a day. Skip stuck issues, and questions
-          # the owner has not answered yet.
-          issues=$(gh issue list --author "$ISSUE_AUTHOR" --state open --limit 50 \
-            --json number,labels,comments | jq -c --arg a "$ISSUE_AUTHOR" '
-              map(select(
-                ([.labels[].name] | index("bot:stuck") | not) and
-                (([.labels[].name] | index("bot:question") | not)
-                  or (.comments | last | .author.login) == $a)
-              ))
-              | sort_by(.number) | map(.number) | .[:5]')
-          echo "Eligible: $issues"
-          echo "issues=$issues" >> "$GITHUB_OUTPUT"
-
   handle:
-    needs: pick
-    if: needs.pick.outputs.issues != '[]' && needs.pick.outputs.issues != ''
+    needs: [pick, preflight]
+    if: needs.pick.outputs.work != '[]' && !inputs.preflight_only
+    concurrency:
+      group: issue-bot
+      cancel-in-progress: false
     strategy:
       max-parallel: 1
       fail-fast: false
       matrix:
-        issue: ${{ fromJSON(needs.pick.outputs.issues) }}
+        include: ${{ fromJSON(needs.pick.outputs.work) }}
     uses: ./.github/workflows/issue-bot-one.yml
     with:
       issue: ${{ matrix.issue }}
+      action: ${{ matrix.action }}
     permissions:
       contents: write
       issues: write
