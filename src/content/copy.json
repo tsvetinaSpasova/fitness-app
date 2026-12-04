@@ -437,7 +437,6 @@
     },
     "home": {
       "greeting": "{greeting} 👋",
-      "streak": "{count} day streak",
       "workoutsThisWeekOne": "{count} workout this week",
       "workoutsThisWeekOther": "{count} workouts this week",
       "phaseBadge": "Phase {phase}",

@@ -3,8 +3,8 @@ import { redirect } from "next/navigation";
 import { Avatar } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { getCurrentClient, getProgramme, getWorkoutLogs } from "@/lib/data";
-import { formatDate, isWithinDays, timeOfDayGreeting, workoutStreak } from "@/lib/utils";
-import { ChevronRight, CheckCircle2, Clock, Flame } from "lucide-react";
+import { formatDate, isWithinDays, timeOfDayGreeting } from "@/lib/utils";
+import { ChevronRight, CheckCircle2, Clock } from "lucide-react";
 import { copy, fill } from "@/lib/copy";
 
 const t = copy.client.home;
@@ -19,7 +19,6 @@ export default async function ClientWorkoutsPage() {
   ]);
 
   const completedLogs = recentLogs.filter((l) => l.status === "completed");
-  const streak = workoutStreak(completedLogs.map((l) => l.loggedAt));
   const thisWeek = completedLogs.filter((l) => isWithinDays(l.loggedAt, 7));
   const completedThisWeek = new Set(thisWeek.map((l) => l.workoutId));
 
@@ -35,14 +34,8 @@ export default async function ClientWorkoutsPage() {
           <Avatar name={client.name} size="md" />
         </div>
 
-        {/* Streak */}
+        {/* Weekly progress */}
         <div className="mt-4 flex gap-3">
-          {streak > 0 && (
-            <div className="flex items-center gap-1.5 text-sm font-medium text-orange-500">
-              <Flame size={16} />
-              <span>{fill(t.streak, { count: streak })}</span>
-            </div>
-          )}
           <div className="flex items-center gap-1.5 text-sm font-medium text-emerald-600">
             <CheckCircle2 size={16} />
             <span>
