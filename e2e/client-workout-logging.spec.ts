@@ -284,6 +284,63 @@ test.describe("Client — workout logging", () => {
     });
   });
 
+  test("an extra set can be added, removed, and survives a reload", async ({ page }) => {
+    const card = await openExercise(page, "Goblet Squat");
+    await expect(card.getByTestId("set-btn")).toHaveCount(3);
+    // Only sets the client added can be taken away.
+    await expect(card.getByTestId("remove-set-btn")).toHaveCount(0);
+
+    await card.getByRole("button", { name: "+ Add set" }).click();
+    await card.getByRole("button", { name: "+ Add set" }).click();
+    await expect(card.getByTestId("set-btn")).toHaveText(["1", "2", "3", "4", "5"]);
+    await card.getByRole("button", { name: "Remove extra set" }).click();
+    await expect(card.getByTestId("set-btn")).toHaveCount(4);
+    await expect(card.getByTestId("remove-set-btn")).toBeVisible();
+
+    await card.getByLabel("Set 4 weight").fill("23");
+    await card.getByTestId("set-btn").nth(3).click();
+    await waitForDraft();
+
+    await page.reload();
+    await expect(page.getByTestId("resumed-banner")).toBeVisible();
+    const resumed = await openExercise(page, "Goblet Squat");
+    await expect(resumed.getByTestId("set-btn")).toHaveText(["1", "2", "3", "✓"]);
+    await expect(resumed.getByLabel("Set 4 weight")).toHaveValue("23");
+  });
+
+  test("a completed extra set is saved as its own set", async ({ page }) => {
+    const card = await openExercise(page, "Goblet Squat");
+    await card.getByRole("button", { name: "+ Add set" }).click();
+    await card.getByLabel("Set 4 weight").fill("24");
+    await card.getByLabel("Set 4 reps").fill("6");
+    await card.getByTestId("exercise-done-btn").click();
+    await expect(card.getByTestId("set-btn")).toHaveText(["✓", "✓", "✓", "✓"]);
+    await page.getByRole("button", { name: /complete workout/i }).click();
+    await page.getByTestId("complete-confirm").getByRole("button", { name: /yes, finish workout/i }).click();
+    await expect(page).toHaveURL("/client");
+
+    const db = await signInAs(CLIENT.email, CLIENT.password);
+    const { data } = await db
+      .from("workout_logs")
+      .select("id, exercise_logs(exercise_name, set_logs(set_number, reps, weight_kg))")
+      .eq("client_id", await userId(db))
+      .eq("status", "completed")
+      // Ignore any future-dated logs another test may have left behind.
+      .lte("logged_at", new Date(Date.now() + 60_000).toISOString())
+      .order("logged_at", { ascending: false })
+      .limit(1)
+      .single();
+    try {
+      const sets = [...data!.exercise_logs[0].set_logs].sort((a, b) => a.set_number - b.set_number);
+      expect(data!.exercise_logs[0].exercise_name).toBe("Goblet Squat");
+      expect(sets.map((s) => s.set_number)).toEqual([1, 2, 3, 4]);
+      expect(sets[3]).toMatchObject({ reps: 6, weight_kg: 24 });
+    } finally {
+      // Keep set 4 out of the Prev. column for other tests.
+      await db.from("workout_logs").delete().eq("id", data!.id);
+    }
+  });
+
   test("back link returns to client workouts", async ({ page }) => {
     await page.getByRole("link", { name: /back/i }).click();
     await expect(page).toHaveURL("/client");
