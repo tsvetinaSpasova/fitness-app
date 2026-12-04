@@ -213,6 +213,7 @@
       "setWithWeight": "{weight}kg × {reps}",
       "setRepsOnly": "{reps} reps",
       "noWorkouts": "No workouts logged yet.",
+      "showOlderWorkouts": "Show older workouts",
       "recentCheckInsTitle": "Recent Check-ins",
       "checkInEnergy": "Energy",
       "checkInSleep": "Sleep",
@@ -464,7 +465,8 @@
       "firstTimeLink": "See how to take each measurement",
       "firstTimeAfter": "so your numbers are comparable week to week.",
       "strengthTitle": "Strength Progress",
-      "noWorkouts": "No workouts logged yet."
+      "noWorkouts": "No workouts logged yet.",
+      "showOlderWorkouts": "Show older workouts"
     },
     "profile": {
       "title": "Profile",
