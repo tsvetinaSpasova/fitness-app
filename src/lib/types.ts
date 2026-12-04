@@ -109,6 +109,8 @@ export interface DraftSet {
   reps: number;
   weightKg: number;
   done: boolean;
+  /** A set the client added on top of the coach's prescription. */
+  extra?: boolean;
 }
 
 /**

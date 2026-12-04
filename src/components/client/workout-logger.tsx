@@ -54,11 +54,14 @@ function initialStates(
 /**
  * Lay a saved draft over a fresh grid. Matched by exercise and trimmed to the
  * current set count, since the coach may have edited the workout since.
+ * Sets the client added themselves are kept on the end.
  */
 function applyDraft(workout: Workout, fresh: SetState[][], draft: WorkoutDraft): SetState[][] {
   return workout.exercises.map((we, i) => {
     const saved = draft.find((d) => d.exerciseId === we.exerciseId)?.sets ?? [];
-    return fresh[i].map((s, j) => saved[j] ?? s);
+    const prescribed = saved.filter((s) => !s.extra);
+    const extras = saved.filter((s) => s.extra);
+    return [...fresh[i].map((s, j) => prescribed[j] ?? s), ...extras];
   });
 }
 
@@ -72,12 +75,16 @@ function ExerciseCard({
   setStates,
   onUpdateSet,
   onToggleAll,
+  onAddSet,
+  onRemoveSet,
 }: {
   workoutExercise: WorkoutExercise;
   previous?: PreviousSets;
   setStates: SetState[];
   onUpdateSet: (idx: number, field: keyof SetState, val: number | boolean) => void;
   onToggleAll: () => void;
+  onAddSet: () => void;
+  onRemoveSet: () => void;
 }) {
   const { exercise, sets, reps, restSeconds, notes, setDetails } = workoutExercise;
   const [expanded, setExpanded] = useState(false);
@@ -228,6 +235,25 @@ function ExerciseCard({
                 />
               </div>
             ))}
+            {/* Feeling strong: log more sets than the coach prescribed. */}
+            <div className="flex items-center justify-between mt-1 px-1">
+              <button
+                data-testid="add-set-btn"
+                onClick={onAddSet}
+                className="text-xs text-blue-600 font-semibold hover:underline"
+              >
+                {t.addSet}
+              </button>
+              {setStates.at(-1)?.extra && (
+                <button
+                  data-testid="remove-set-btn"
+                  onClick={onRemoveSet}
+                  className="text-xs text-slate-500 font-medium hover:underline"
+                >
+                  {t.removeSet}
+                </button>
+              )}
+            </div>
           </div>
 
           {/* On-demand extras: technique info/video (FR-3.2), alternatives (FR-3.3) */}
@@ -446,6 +472,37 @@ export function WorkoutLogger({
     );
   }
 
+  /**
+   * Add a set beyond the prescription. It starts from what the client did
+   * for that set number last time, else copies the set above it.
+   */
+  function addSet(exerciseIdx: number) {
+    const we = workout.exercises[exerciseIdx];
+    edit((prev) =>
+      prev.map((sets, i) => {
+        if (i !== exerciseIdx) return sets;
+        const last = sets.at(-1);
+        const before = previousByExerciseId[we.exerciseId]?.bySet[sets.length];
+        return [
+          ...sets,
+          {
+            reps: before?.reps ?? last?.reps ?? we.reps,
+            weightKg: before?.weightKg ?? last?.weightKg ?? we.targetWeightKg ?? 0,
+            done: false,
+            extra: true,
+          },
+        ];
+      })
+    );
+  }
+
+  /** Take back the last added set. Prescribed sets can't be removed. */
+  function removeSet(exerciseIdx: number) {
+    edit((prev) =>
+      prev.map((sets, i) => (i === exerciseIdx && sets.at(-1)?.extra ? sets.slice(0, -1) : sets))
+    );
+  }
+
   /** Throw the saved draft away and start from a fresh grid. */
   async function startOver() {
     cancelDraftSave();
@@ -601,6 +658,8 @@ export function WorkoutLogger({
               setStates={states[i]}
               onUpdateSet={(setIdx, field, val) => updateSet(i, setIdx, field, val)}
               onToggleAll={() => toggleAllSets(i)}
+              onAddSet={() => addSet(i)}
+              onRemoveSet={() => removeSet(i)}
             />
           );
         })}
