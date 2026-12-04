@@ -1,0 +1,39 @@
+name: Prepare for e2e tests
+description: Install dependencies and Playwright, and point the app at the test Supabase project.
+
+inputs:
+  supabase-url:
+    description: URL of the test Supabase project (never prod, the suite writes data)
+    required: true
+  supabase-anon-key:
+    description: Publishable key of the test Supabase project
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 24
+        cache: npm
+
+    - name: Install dependencies
+      shell: bash
+      run: npm ci
+
+    - name: Install Playwright browser
+      shell: bash
+      run: npx playwright install --with-deps chromium
+
+    # The app and e2e/db.ts both read .env.local.
+    - name: Write .env.local
+      shell: bash
+      env:
+        URL: ${{ inputs.supabase-url }}
+        KEY: ${{ inputs.supabase-anon-key }}
+      run: |
+        if [ -z "$URL" ] || [ -z "$KEY" ]; then
+          echo "::error::TEST_SUPABASE_URL / TEST_SUPABASE_ANON_KEY secrets are missing"
+          exit 1
+        fi
+        printf 'NEXT_PUBLIC_SUPABASE_URL=%s\nNEXT_PUBLIC_SUPABASE_ANON_KEY=%s\n' "$URL" "$KEY" > .env.local

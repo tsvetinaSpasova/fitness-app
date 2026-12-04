@@ -49,7 +49,16 @@ The running services belong to the app's owner (Supabase org and Vercel team bot
 - **This repo must stay public for deploys to work.** On the Hobby plan Vercel checks the commit author of every deployment from a private repo, CLI deploys included, and marks commits not authored by the team owner as `BLOCKED` (`TEAM_ACCESS_REQUIRED`). Public repos are exempt. Making the repo private again requires moving the Vercel team to Pro with the developer as a member.
 - Production only. There are no preview deployments; the test project is never wired to Vercel.
 - Vercel holds `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_ANON_KEY` for the Production environment, and the workflow pulls them at build time. The key is the project's **publishable** key (`sb_publishable_…`). `.env.local` keeps local dev on the test project.
-- Schema changes: files in `supabase/migrations/` are applied to each environment via the Supabase SQL/query API (or `supabase db push`), test first, prod after the change ships.
+- Schema changes: apply new files in `supabase/migrations/` with `.github/issue-bot/migrate.sh "<connection string>"`, test first, prod when the change ships. It records each applied file in `app_migrations.applied` on that database (0001-0008 were recorded by hand on 2026-12-04), so apply migrations only through it, or the issue bot's view of the schema goes stale. Use the session pooler connection string (port 5432).
+
+## Issue bot
+
+`.github/workflows/issue-bot.yml` runs daily at 03:00 UTC. For each open issue opened by the owner (`8dimitar`), Claude implements it with e2e tests. A separate job then checks the change, applies any new migration to test, runs lint, build and the full e2e suite, applies the migration to prod, merges and deploys. It never merges if any of that fails.
+
+- `bot:question`: Claude asked the owner something; picked up again once he replies.
+- `bot:stuck`: needs the developer. Remove the label to retry.
+- The bot may only add purely additive migrations (`.github/issue-bot/check-migration.mjs`). Anything that drops, renames, rewrites rows or changes access to existing tables is handed to the developer, because prod has no backups.
+- Secrets: `CLAUDE_CODE_OAUTH_TOKEN`, `TEST_SUPABASE_URL`, `TEST_SUPABASE_ANON_KEY`, `TEST_DATABASE_URL`, `PROD_DATABASE_URL`. Run it on demand from the Actions tab, optionally for one issue number.
 - Prod auth currently **auto-confirms** signups (Supabase's built-in mailer only delivers to team members). Set up custom SMTP and re-enable email confirmation before opening signups to strangers. If the site gets a custom domain, update the auth site URL and redirect allow-list to match.
 - Signups always create client accounts. To make a coach, have them sign up in the app, then set `role = 'coach'` on their `profiles` row.
 - Both Supabase projects are on the free tier: they pause after about a week without traffic and have no backups.

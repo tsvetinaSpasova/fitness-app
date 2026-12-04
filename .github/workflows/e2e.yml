@@ -1,0 +1,29 @@
+# Full e2e suite against the test Supabase project. Runs on pull requests
+# and on demand. The issue bot runs the same suite before it merges.
+name: E2E tests
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/prepare-e2e
+        with:
+          supabase-url: ${{ secrets.TEST_SUPABASE_URL }}
+          supabase-anon-key: ${{ secrets.TEST_SUPABASE_ANON_KEY }}
+      - run: npm run lint
+      - run: npm run test:e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-results
+          path: test-results/
+          retention-days: 7
