@@ -15,7 +15,7 @@ import {
   getProgressPhotos,
   getWorkoutLogs,
 } from "@/lib/data";
-import { formatDate } from "@/lib/utils";
+import { formatDate, WORKOUT_HISTORY_STEP, workoutHistoryCount } from "@/lib/utils";
 import { copy, fill } from "@/lib/copy";
 import {
   ArrowLeft,
@@ -30,24 +30,30 @@ import {
 
 export default async function ClientDetailPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
 }) {
   const t = copy.coach.clientDetail;
   const { id } = await params;
   const client = await getClient(id);
   if (!client) notFound();
+  const workoutCount = workoutHistoryCount((await searchParams).workouts, 5);
 
-  const [programme, templates, logs, checkins, measurements, notes, photos] =
+  const [programme, templates, fetchedLogs, checkins, measurements, notes, photos] =
     await Promise.all([
       client.assignedProgrammeId ? getProgramme(client.assignedProgrammeId) : null,
       getProgrammeTemplates(),
-      getWorkoutLogs(id, 5),
+      // One extra row tells us whether there is older history to offer.
+      getWorkoutLogs(id, workoutCount + 1),
       getCheckIns(id, 3),
       getMeasurements(id),
       getCoachNotes(id),
       getProgressPhotos(id),
     ]);
+  const logs = fetchedLogs.slice(0, workoutCount);
+  const hasOlderWorkouts = fetchedLogs.length > workoutCount;
   const latestMeasurement = measurements[0];
 
   return (
@@ -181,6 +187,15 @@ export default async function ClientDetailPage({
                     </div>
                   ))}
                 </div>
+                {hasOlderWorkouts && (
+                  <Link
+                    href={`/coach/clients/${client.id}?workouts=${workoutCount + WORKOUT_HISTORY_STEP}`}
+                    scroll={false}
+                    className="block border-t border-slate-100 px-5 py-3 text-center text-sm font-medium text-blue-600 hover:bg-slate-50 transition-colors"
+                  >
+                    {t.showOlderWorkouts}
+                  </Link>
+                )}
               </CardContent>
             ) : (
               <CardContent>

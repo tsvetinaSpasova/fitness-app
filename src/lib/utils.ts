@@ -27,6 +27,20 @@ export function isWithinDays(date: string | Date, days: number) {
   return Date.now() - new Date(date).getTime() < days * 24 * 60 * 60 * 1000;
 }
 
+/** How many older workouts each "Show older workouts" click adds. */
+export const WORKOUT_HISTORY_STEP = 10;
+const WORKOUT_HISTORY_MAX = 1000;
+
+/**
+ * How many workout logs a history list should show, from its `?workouts=`
+ * search param. Falls back to the page's default for missing or junk values.
+ */
+export function workoutHistoryCount(param: string | string[] | undefined, initial: number) {
+  const n = Number(Array.isArray(param) ? param[0] : param);
+  if (!Number.isInteger(n) || n < initial) return initial;
+  return Math.min(n, WORKOUT_HISTORY_MAX);
+}
+
 /**
  * Embed URL for a YouTube link (watch / youtu.be / shorts / embed forms), or
  * null for anything else. rel=0 + modestbranding per docs/tech_stack.md so
