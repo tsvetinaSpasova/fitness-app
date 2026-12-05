@@ -55,6 +55,9 @@ jobs:
       - name: Pick the starting point
         id: start
         run: |
+          # checkout pins origin/main to the commit that triggered the run,
+          # which is stale if another issue was merged while this one queued.
+          git fetch -q origin +refs/heads/main:refs/remotes/origin/main
           main_sha=$(git rev-parse origin/main)
           echo "main_sha=$main_sha" >> "$GITHUB_OUTPUT"
           state=new
@@ -384,6 +387,9 @@ jobs:
           echo "pr=$pr" >> "$GITHUB_OUTPUT"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # checkout pins origin/main to the commit that triggered the run,
+          # which is stale if another issue was merged while this one queued.
+          git fetch -q origin +refs/heads/main:refs/remotes/origin/main
           git checkout -q -B "$BRANCH" "origin/$BRANCH"
           git merge -q --no-edit origin/main ||
             reason "The branch conflicts with newer changes on main."
