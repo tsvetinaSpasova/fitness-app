@@ -41,21 +41,6 @@ export function workoutHistoryCount(param: string | string[] | undefined, initia
   return Math.min(n, WORKOUT_HISTORY_MAX);
 }
 
-/** Consecutive calendar days with a workout, counting back from today or yesterday. */
-export function workoutStreak(loggedAts: (string | Date)[]) {
-  const days = new Set(
-    loggedAts.map((d) => new Date(d).toDateString())
-  );
-  let streak = 0;
-  const cursor = new Date();
-  if (!days.has(cursor.toDateString())) cursor.setDate(cursor.getDate() - 1);
-  while (days.has(cursor.toDateString())) {
-    streak += 1;
-    cursor.setDate(cursor.getDate() - 1);
-  }
-  return streak;
-}
-
 /**
  * Embed URL for a YouTube link (watch / youtu.be / shorts / embed forms), or
  * null for anything else. rel=0 + modestbranding per docs/tech_stack.md so

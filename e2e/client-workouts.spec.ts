@@ -25,6 +25,13 @@ test.describe("Client — workouts home", () => {
     await expect(page.getByText(/\d+ workouts? this week/)).toBeVisible();
   });
 
+  test("does not show a day streak", async ({ page }) => {
+    // Removed on purpose (issue #3): clients training 2-4 times a week would
+    // only ever see a 1-2 day streak, which felt discouraging.
+    await expect(page.getByText(/\d+ workouts? this week/)).toBeVisible();
+    await expect(page.getByText(/day streak/i)).toHaveCount(0);
+  });
+
   test("shows recent workouts section", async ({ page }) => {
     await expect(page.getByRole("heading", { name: "Recent Workouts" })).toBeVisible();
   });
