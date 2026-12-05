@@ -4,7 +4,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { MeasurementForm } from "@/components/client/measurement-form";
 import { getCurrentClient, getMeasurements, getWorkoutLogs } from "@/lib/data";
 import { HOW_TO_MEASURE_PATH } from "@/lib/measurement-guide";
-import { formatDate } from "@/lib/utils";
+import { formatDate, WORKOUT_HISTORY_STEP, workoutHistoryCount } from "@/lib/utils";
 import { Scale, Activity, HelpCircle } from "lucide-react";
 import { copy, fill } from "@/lib/copy";
 
@@ -16,14 +16,22 @@ function delta(curr: number, prev: number) {
   return { val: Math.abs(d).toFixed(1), dir: d < 0 ? "down" : d > 0 ? "up" : "same" };
 }
 
-export default async function ProgressPage() {
+export default async function ProgressPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
+}) {
   const client = await getCurrentClient();
   if (!client) redirect("/login");
 
-  const [measurements, logs] = await Promise.all([
+  const workoutCount = workoutHistoryCount((await searchParams).workouts, 4);
+  // One extra row tells us whether there is older history to offer.
+  const [measurements, fetchedLogs] = await Promise.all([
     getMeasurements(client.id),
-    getWorkoutLogs(client.id, 4, { completedOnly: true }),
+    getWorkoutLogs(client.id, workoutCount + 1, { completedOnly: true }),
   ]);
+  const logs = fetchedLogs.slice(0, workoutCount);
+  const hasOlderWorkouts = fetchedLogs.length > workoutCount;
   const latest = measurements[0];
   const prev = measurements[1];
 
@@ -156,6 +164,15 @@ export default async function ProgressPage() {
                     </div>
                   </div>
                 ))}
+                {hasOlderWorkouts && (
+                  <Link
+                    href={`/client/progress?workouts=${workoutCount + WORKOUT_HISTORY_STEP}`}
+                    scroll={false}
+                    className="block w-full text-center text-sm font-medium text-blue-600 hover:underline py-2"
+                  >
+                    {t.showOlderWorkouts}
+                  </Link>
+                )}
               </div>
             ) : (
               <p className="text-sm text-slate-500">{t.noWorkouts}</p>
