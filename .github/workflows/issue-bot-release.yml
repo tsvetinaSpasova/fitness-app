@@ -1,0 +1,261 @@
+# The issue bot's release, called by issue-bot-one.yml once the owner has
+# approved: bring the change up to date with main, rerun every check, apply
+# any new migration to prod, merge and deploy production.
+#
+#   mode: merge  the approved PR branch, with the latest main merged in
+#   mode: patch  Claude's update of it (artifact change-N against main_sha)
+#
+# Outputs result: merged, stuck (handed to the developer), or update (main
+# moved under it and broke it; the caller has Claude update it, then calls
+# this again with mode=patch).
+name: Issue bot (release)
+
+on:
+  workflow_call:
+    inputs:
+      issue:
+        type: number
+        required: true
+      mode:
+        type: string
+        required: true
+      main_sha:
+        type: string
+        default: ""
+      claude_result:
+        type: string
+        default: ""
+    outputs:
+      result:
+        value: ${{ jobs.release.outputs.result }}
+
+permissions:
+  contents: read
+
+env:
+  ISSUE: ${{ inputs.issue }}
+  MODE: ${{ inputs.mode }}
+  BRANCH: bot/issue-${{ inputs.issue }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    outputs:
+      result: ${{ steps.outcome.outputs.result }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Copy the check scripts from main
+        run: |
+          mkdir -p "$RUNNER_TEMP/bot"
+          cp .github/issue-bot/* "$RUNNER_TEMP/bot/"
+
+      - name: Read Claude's result
+        id: result
+        if: inputs.mode == 'patch'
+        env:
+          RESULT: ${{ inputs.claude_result }}
+        run: |
+          if [ -z "$RESULT" ]; then
+            echo "reason=Claude did not finish bringing the change up to date." >> "$GITHUB_OUTPUT"
+          elif [ "$(jq -r .status <<<"$RESULT")" != "done" ]; then
+            echo "reason=Claude could not bring the change up to date: $(jq -r '.note_for_developer | gsub("[\r\n]+"; " ")' <<<"$RESULT")" >> "$GITHUB_OUTPUT"
+          fi
+          jq -r '.commit_title // empty | gsub("[\r\n]"; " ")' <<<"$RESULT" > "$RUNNER_TEMP/title.txt" || true
+
+      - uses: actions/download-artifact@v4
+        if: inputs.mode == 'patch' && steps.result.outputs.reason == ''
+        with:
+          name: change-${{ inputs.issue }}
+          path: ${{ runner.temp }}
+
+      # merge: the approved branch with the latest main merged in.
+      # patch: main plus Claude's updated change, rebuilt as one commit.
+      - name: Bring the branch up to date and check it
+        id: guard
+        env:
+          EARLIER: ${{ steps.result.outputs.reason }}
+          MAIN_SHA: ${{ inputs.main_sha }}
+        run: |
+          reason() { echo "reason=$*" >> "$GITHUB_OUTPUT"; exit 0; }
+          [ -z "$EARLIER" ] || reason "$EARLIER"
+          pr=$(gh pr list --head "$BRANCH" --state open --json url --jq '.[0].url')
+          [ -n "$pr" ] || reason "There is no open PR for $BRANCH."
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # checkout pins origin/main to the commit that triggered the run,
+          # which is stale if another issue was merged while this one queued.
+          git fetch -q origin +refs/heads/main:refs/remotes/origin/main
+          if [ "$MODE" = patch ]; then
+            title=$(cat "$RUNNER_TEMP/title.txt")
+            git checkout -q -B "$BRANCH" "$MAIN_SHA"
+            git apply --index "$RUNNER_TEMP/change.patch.out" ||
+              reason "Claude's updated change does not apply."
+            git commit -q -m "${title:-Issue #$ISSUE}" -m "Closes #$ISSUE"
+          else
+            git checkout -q -B "$BRANCH" "origin/$BRANCH"
+            # Whether other changes reached main since this was previewed.
+            # Only then is it worth asking Claude to update it.
+            if [ "$(git merge-base HEAD origin/main)" != "$(git rev-parse origin/main)" ]; then
+              echo "main_moved=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+          if ! git merge -q --no-edit origin/main; then
+            echo "fixable=true" >> "$GITHUB_OUTPUT"
+            reason "The branch conflicts with newer changes on main."
+          fi
+          out=$(bash "$RUNNER_TEMP/bot/guard.sh" origin/main)
+          echo "$out" | tee -a "$GITHUB_OUTPUT"
+          # Another change took this migration's number first.
+          if grep -q '^reason=.*reuses number' <<<"$out"; then echo "fixable=true" >> "$GITHUB_OUTPUT"; fi
+
+      - uses: ./.github/actions/prepare-e2e
+        if: steps.guard.outputs.reason == ''
+        with:
+          supabase-url: ${{ secrets.TEST_SUPABASE_URL }}
+          supabase-anon-key: ${{ secrets.TEST_SUPABASE_ANON_KEY }}
+
+      - name: Migrate test, lint, build and run the full e2e suite
+        id: verify
+        if: steps.guard.outputs.reason == ''
+        continue-on-error: true
+        env:
+          TEST_DATABASE_URL: ${{ secrets.TEST_DATABASE_URL }}
+        run: |
+          bash "$RUNNER_TEMP/bot/migrate.sh" "$TEST_DATABASE_URL"
+          npm run lint
+          npm run build
+          # One retry absorbs a flaky test without hiding a real failure.
+          npm run test:e2e -- --retries=1
+
+      - uses: actions/upload-artifact@v4
+        if: steps.verify.outcome == 'failure'
+        with:
+          name: playwright-results-${{ inputs.issue }}
+          path: test-results/
+          retention-days: 7
+
+      # Before the merge, so the new code finds its tables when it deploys.
+      # Migrations are additive only, so the current site keeps working.
+      - name: Migrate prod
+        id: prod
+        if: steps.verify.outcome == 'success' && steps.guard.outputs.migrations != ''
+        continue-on-error: true
+        env:
+          PROD_DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
+        run: bash "$RUNNER_TEMP/bot/migrate.sh" "$PROD_DATABASE_URL"
+
+      # Pushes made with the workflow token do not trigger other workflows,
+      # so the production deploy is started explicitly.
+      - name: Merge and deploy
+        id: merge
+        if: steps.verify.outcome == 'success' && steps.prod.outcome != 'failure'
+        env:
+          PR: ${{ steps.guard.outputs.pr }}
+        run: |
+          tested=$(git rev-parse HEAD)
+          tested_main=$(git rev-parse origin/main)
+          git push -q --force origin "HEAD:refs/heads/$BRANCH"
+
+          # GitHub needs a moment after a push before it will merge the PR,
+          # so wait until it reports the tested commit as mergeable.
+          merged=false
+          for i in 1 2 3 4 5 6 7 8; do
+            sleep $((i * 5))
+            [ "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$tested_main" ] ||
+              { echo "::error::main changed during the checks, so this is no longer the tested result"
+                echo "main_moved=true" >> "$GITHUB_OUTPUT"; exit 1; }
+            read -r state mergeable head < <(gh pr view "$PR" --json state,mergeable,headRefOid \
+              --jq '"\(.state) \(.mergeable) \(.headRefOid)"')
+            # Someone merged or closed it by hand, so skip the deploy and let the developer look.
+            [ "$state" = OPEN ] || { echo "::error::The PR is $state, not open"; exit 1; }
+            if [ "$head" != "$tested" ] || [ "$mergeable" != MERGEABLE ]; then
+              echo "Waiting for GitHub (mergeable=$mergeable, head=$head)"
+              continue
+            fi
+            if gh pr merge "$PR" --squash --delete-branch --match-head-commit "$tested"; then
+              merged=true
+              echo "merged=true" >> "$GITHUB_OUTPUT"
+              break
+            fi
+          done
+          $merged || { echo "::error::GitHub would not merge the PR"; exit 1; }
+
+          gh workflow run deploy.yml --ref main
+          gh issue comment "$ISSUE" --body "Thanks! This is going live now and will be on https://dg-coaching.vercel.app in about 5 minutes."
+          gh issue edit "$ISSUE" --remove-label bot:preview || true
+          gh issue edit "$ISSUE" --remove-label bot:question || true
+
+      # When main moved under an approved change and that broke it, Claude
+      # updates the change (mode=update) instead of handing it over. A change
+      # Claude already updated (mode=patch) goes to the developer if it fails.
+      - name: Decide the outcome
+        id: outcome
+        if: always()
+        env:
+          REASON: ${{ steps.guard.outputs.reason }}
+          VERIFY: ${{ steps.verify.outcome }}
+          PROD: ${{ steps.prod.outcome }}
+          MERGE: ${{ steps.merge.outcome }}
+          MOVED: ${{ steps.guard.outputs.main_moved }}
+          MOVED_DURING_MERGE: ${{ steps.merge.outputs.main_moved }}
+          FIXABLE: ${{ steps.guard.outputs.fixable }}
+          NO_PR: ${{ steps.guard.outputs.pr == '' }}
+          MERGED: ${{ steps.merge.outputs.merged }}
+        run: |
+          # Only for what newer changes on main can cause: a conflict, a taken
+          # migration number, tests that fail on top of new main, or main
+          # moving during the merge. Never once a migration is on prod: Claude
+          # might change it. A change Claude already updated is never retried.
+          if [ "$MERGE" = success ]; then
+            result=merged
+          elif [ "$MODE" = merge ] && [ "$NO_PR" != true ] && [ "$MERGED" != true ] &&
+               [ "$PROD" != success ] && [ "$PROD" != failure ] &&
+               { [ "$FIXABLE" = true ] || [ "$MOVED_DURING_MERGE" = true ] ||
+                 { [ "$MOVED" = true ] && [ "$VERIFY" = failure ]; }; }; then
+            result=update
+          else
+            result=stuck
+          fi
+          echo "Outcome: $result"
+          echo "result=$result" >> "$GITHUB_OUTPUT"
+
+      - name: Hand the issue to the developer
+        if: always() && steps.outcome.outputs.result == 'stuck'
+        env:
+          REASON: ${{ steps.guard.outputs.reason }}
+          VERIFY: ${{ steps.verify.outcome }}
+          PROD: ${{ steps.prod.outcome }}
+          MERGE: ${{ steps.merge.outcome }}
+          PR: ${{ steps.guard.outputs.pr }}
+        run: |
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          {
+            echo "Thanks for approving! Something came up while putting this live, so I've passed it to the developer. Nothing has changed on the live site."
+            echo
+            echo "<details><summary>For the developer</summary>"
+            echo
+            if [ -n "$REASON" ]; then echo "- Guard: $REASON"; fi
+            if [ "$VERIFY" = failure ]; then echo "- Retest on latest main failed: $run_url"; fi
+            if [ "$PROD" = failure ]; then echo "- **Prod migration failed** (rolled back, nothing merged): $run_url"; fi
+            if [ "$MERGE" = failure ]; then echo "- Merge or deploy failed, see the Merge and deploy step (prod migration, if any, was already applied): $run_url"; fi
+            if [ "$MODE" = patch ]; then echo "- This was Claude's update of the approved change after main moved; the PR branch may hold it."; fi
+            if [ -n "$PR" ]; then echo "- PR: $PR"; fi
+            echo
+            echo "Remove the \`bot:stuck\` label to retry the release (bot:preview stays, so it acts on his approval)."
+            echo "</details>"
+          } > "$RUNNER_TEMP/stuck.md"
+          gh issue comment "$ISSUE" --body-file "$RUNNER_TEMP/stuck.md"
+          gh issue edit "$ISSUE" --add-label bot:stuck

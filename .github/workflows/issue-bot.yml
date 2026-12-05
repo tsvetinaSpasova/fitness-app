@@ -11,8 +11,8 @@
 #   bot:stuck     Needs the developer. Remove the label to let the bot retry.
 #
 # Runs are queued one at a time (they share the test database). GitHub keeps
-# only one waiting run and drops older waiting ones, so a nightly sweep picks
-# up anything that was dropped.
+# only one waiting run and drops older waiting ones, so the bot sweeps after
+# each event-triggered run, and nightly, for anything that was dropped.
 name: Issue bot
 
 on:
@@ -31,6 +31,9 @@ on:
         description: Only check the database secrets, don't work on issues
         type: boolean
         default: false
+      chain:
+        description: Internal, how many follow-up sweeps in a row led to this run
+        default: "0"
 
 permissions:
   contents: read
@@ -51,46 +54,36 @@ jobs:
         github.event.issue.user.login == (vars.ISSUE_BOT_AUTHOR || '8dimitar'))
     runs-on: ubuntu-latest
     permissions:
-      issues: read
+      contents: read
+      issues: write
     outputs:
       work: ${{ steps.pick.outputs.work }}
+      force: ${{ steps.pick.outputs.force }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/issue-bot
       - id: pick
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           EVENT_ISSUE: ${{ github.event.issue.number || inputs.issue }}
-          # A retry (bot:stuck removed, or a manual run for one issue) acts on
-          # the owner's latest words even if the bot has replied since.
           FORCE: ${{ github.event.action == 'unlabeled' || inputs.issue != '' }}
           PREFLIGHT_ONLY: ${{ inputs.preflight_only }}
         run: |
+          set -o pipefail
           if [ "$PREFLIGHT_ONLY" = true ]; then
             echo "work=[]" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          classify() { bash .github/issue-bot/classify.sh "$@"; }
 
-          # What to do with one issue, judged from its labels and the latest
-          # comment by the owner or the bot: {issue, action} or nothing.
-          classify() {
-            gh issue view "$1" --json number,state,author,labels,comments |
-              jq -c --arg a "$OWNER" --argjson force "$2" '
-              select(.state == "OPEN" and .author.login == $a)
-              | [.labels[].name] as $l
-              | [.comments[] | select(.author.login == $a or (.author.login | startswith("github-actions")))] as $c
-              | ($c | last) as $last
-              | ([$c[] | select(.author.login == $a)] | last) as $owner_last
-              | def action($m): {issue: .number,
-                  action: (if ($l | index("bot:preview")) and ($m and ($m.body | test("^\\W*approve"; "i")))
-                           then "approve" else "implement" end)};
-                if ($l | index("bot:stuck")) then empty
-                elif $force then action($owner_last)
-                elif ($l | index("bot:question")) or ($l | index("bot:preview")) then
-                  if $last and $last.author.login == $a then action($last) else empty end
-                elif ([$c[] | select(.author.login | startswith("github-actions"))] | length) == 0 then
-                  action(null)
-                else empty end'
-          }
+          # Removing bot:stuck asks for a retry. Mark it on the issue too, so
+          # a sweep still retries it if this run is dropped from the queue.
+          if [ "$FORCE" = true ] && [ "$GITHUB_EVENT_NAME" = issues ]; then
+            gh label create bot:retry --color 1D76DB --description "Issue bot will retry from the owner's latest comment" --force
+            gh issue edit "$EVENT_ISSUE" --add-label bot:retry
+          fi
 
           if [ -n "$EVENT_ISSUE" ]; then
             work=$(classify "$EVENT_ISSUE" "$FORCE" | jq -sc .)
@@ -100,6 +93,7 @@ jobs:
           fi
           echo "Work: $work"
           echo "work=$work" >> "$GITHUB_OUTPUT"
+          echo "force=$FORCE" >> "$GITHUB_OUTPUT"
 
   # Read-only. Stops the run before any work if a database secret is wrong,
   # e.g. test and prod swapped: only test has the seeded demo coach.
@@ -142,9 +136,38 @@ jobs:
     with:
       issue: ${{ matrix.issue }}
       action: ${{ matrix.action }}
+      force: ${{ needs.pick.outputs.force == 'true' }}
     permissions:
       contents: write
       issues: write
       pull-requests: write
       actions: write
     secrets: inherit
+
+  # GitHub keeps only one waiting run per concurrency group and cancels older
+  # waiting ones, so a quick burst of comments can drop a run. After a run
+  # that handled something, sweep for anything left unanswered. A run that
+  # handles nothing starts no sweep, and the chain stops after 3 sweeps in a
+  # row, so a stubborn issue cannot loop (the nightly sweep still retries it).
+  followup:
+    needs: [pick, handle]
+    if: >-
+      always() && needs.pick.outputs.work != '[]' && needs.pick.outputs.work != '' &&
+      fromJSON(inputs.chain || '0') < 3
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      CHAIN: ${{ inputs.chain || '0' }}
+    steps:
+      - run: |
+          # A run still queued or working will sweep when it finishes.
+          others=$(gh run list --workflow issue-bot.yml --limit 20 --json databaseId,status \
+            --jq "[.[] | select(.databaseId != $GITHUB_RUN_ID and .status != \"completed\")] | length")
+          if [ "$others" != 0 ]; then
+            echo "$others other run(s) still going; leaving the sweep to them"
+            exit 0
+          fi
+          gh workflow run issue-bot.yml --ref main -f chain=$((CHAIN + 1))

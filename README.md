@@ -47,7 +47,7 @@ The running services belong to the app's owner (Supabase org and Vercel team bot
 - The frontend is the Vercel project `dg-coaching` in team `dg-coaching` (Hobby). Live at **https://dg-coaching.vercel.app**.
 - **Deploys run from GitHub Actions**, not Vercel's Git integration: `.github/workflows/deploy.yml` builds on every push to `main` (or a manual run) and uploads the prebuilt output with the Vercel CLI. Vercel cannot import a personal repo its account does not own, so the Git integration is not an option. The workflow needs the repo secrets `VERCEL_TOKEN`, `VERCEL_ORG_ID` and `VERCEL_PROJECT_ID`. If the owner revokes the token, deploys fail until a new one is stored.
 - **This repo must stay public for deploys to work.** On the Hobby plan Vercel checks the commit author of every deployment from a private repo, CLI deploys included, and marks commits not authored by the team owner as `BLOCKED` (`TEAM_ACCESS_REQUIRED`). Public repos are exempt. Making the repo private again requires moving the Vercel team to Pro with the developer as a member.
-- Production only. There are no preview deployments; the test project is never wired to Vercel.
+- Production deploys come from `deploy.yml`. The issue bot also makes CLI preview deploys, whose Preview env vars point at the test project.
 - Vercel holds `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_ANON_KEY` for the Production environment, and the workflow pulls them at build time. The key is the project's **publishable** key (`sb_publishable_…`). `.env.local` keeps local dev on the test project.
 - Schema changes: apply new files in `supabase/migrations/` with `.github/issue-bot/migrate.sh "<connection string>"`, test first, prod when the change ships. It records each applied file in `app_migrations.applied` on that database (0001-0008 were recorded by hand on 2026-12-04), so apply migrations only through it, or the issue bot's view of the schema goes stale. Use the session pooler connection string (port 5432).
 
@@ -58,10 +58,15 @@ The running services belong to the app's owner (Supabase org and Vercel team bot
 1. Claude implements the issue with e2e tests on a PR branch `bot/issue-N`. A separate job checks the change, applies any new migration to **test**, and runs lint, build and the full e2e suite.
 2. It deploys a **Vercel preview** (Preview env vars point at the test Supabase project, so he tries it with the demo accounts) and comments the link on the issue.
 3. He replies with feedback (Claude updates the PR and posts a new preview) or **"approve"**: the bot merges main into the branch, reruns every check, applies the migration to **prod**, merges and deploys production.
+4. If another approved change reached main first and this one no longer goes in cleanly (a conflict, a taken migration number, failing tests), Claude updates it on top of main without asking him again, and the bot retries the release once before handing it over.
+
+- Runs are queued one at a time because they share the test database. Each run re-reads the issue once its turn comes, so duplicates are dropped, and after a run that handled something the bot sweeps for anything a dropped queued run missed. A comment he writes while Claude is working is answered by the next run: bot comments record (hidden) which of his comments Claude had read. The regular E2E workflow skips `bot/` branches for the same reason.
+- Migration numbers only need to be unused, not higher than main's: Claude picks one above both main and the test database's tracker, so parallel changes never collide.
 
 - `bot:question`: Claude asked the owner something; his reply continues it.
 - `bot:preview`: a preview is waiting for his feedback or approval.
 - `bot:stuck`: needs the developer. Remove the label to retry from his latest comment.
+- `bot:retry`: set by the bot when `bot:stuck` is removed, so the retry survives even if its queued run is dropped.
 - The bot may only add purely additive migrations (`.github/issue-bot/check-migration.mjs`). Anything that drops, renames, rewrites rows or changes access to existing tables is handed to the developer, because prod has no backups.
 - Secrets: `CLAUDE_CODE_OAUTH_TOKEN`, `TEST_SUPABASE_URL`, `TEST_SUPABASE_ANON_KEY`, `TEST_DATABASE_URL`, `PROD_DATABASE_URL`. Run it on demand from the Actions tab, optionally for one issue number.
 - Prod auth currently **auto-confirms** signups (Supabase's built-in mailer only delivers to team members). Set up custom SMTP and re-enable email confirmation before opening signups to strangers. If the site gets a custom domain, update the auth site URL and redirect allow-list to match.

@@ -16,15 +16,18 @@ changed=$(git diff --name-only "$base" HEAD)
 off_limits=$(grep -E '^(\.github/|package\.json$|package-lock\.json$|\.env|playwright\.config\.ts$|next\.config\.ts$|src/proxy\.ts$|e2e/(credentials|db|auth\.setup)\.ts$)' <<<"$changed" || true)
 [ -z "$off_limits" ] || reason "The change touches files the bot may not change: $(tr '\n' ' ' <<<"$off_limits")"
 
-# supabase/: only brand-new, correctly numbered migration files.
-highest=$(git ls-tree --name-only "$base" supabase/migrations/ | sed -E 's#.*/([0-9]{4})_.*#\1#' | sort | tail -1)
+# supabase/: only brand-new migration files with a number main doesn't use.
+# Numbers need not follow main's highest: two open changes take different
+# numbers, and either may ship first. migrate.sh applies whatever is missing.
+used=$(git ls-tree --name-only "$base" supabase/migrations/ | sed -E 's#.*/([0-9]{4})_.*#\1#')
 migrations=""
 while IFS=$'\t' read -r status path; do
   [[ $path == supabase/* ]] || continue
   [[ $status == A && $path =~ ^supabase/migrations/([0-9]{4})_[a-z0-9_]+\.sql$ ]] ||
     reason "The change edits $path; the bot may only add new migration files."
-  (( 10#${BASH_REMATCH[1]} > 10#$highest )) ||
-    reason "New migration $path is not numbered after $highest."
+  ! grep -qx "${BASH_REMATCH[1]}" <<<"$used" ||
+    reason "New migration $path reuses number ${BASH_REMATCH[1]}, which is already taken."
+  used="$used"$'\n'"${BASH_REMATCH[1]}"
   migrations="$migrations $path"
 done < <(git diff --name-status "$base" HEAD)
 
