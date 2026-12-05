@@ -432,8 +432,32 @@ jobs:
         env:
           PR: ${{ steps.guard.outputs.pr }}
         run: |
+          tested=$(git rev-parse HEAD)
+          tested_main=$(git rev-parse origin/main)
           git push -q origin "HEAD:refs/heads/$BRANCH"
-          gh pr merge "$PR" --squash --delete-branch
+
+          # GitHub needs a moment after a push before it will merge the PR,
+          # so wait until it reports the tested commit as mergeable.
+          merged=false
+          for i in 1 2 3 4 5 6 7 8; do
+            sleep $((i * 5))
+            [ "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$tested_main" ] ||
+              { echo "::error::main changed during the checks, so this is no longer the tested result"; exit 1; }
+            read -r state mergeable head < <(gh pr view "$PR" --json state,mergeable,headRefOid \
+              --jq '"\(.state) \(.mergeable) \(.headRefOid)"')
+            # Someone merged or closed it by hand, so skip the deploy and let the developer look.
+            [ "$state" = OPEN ] || { echo "::error::The PR is $state, not open"; exit 1; }
+            if [ "$head" != "$tested" ] || [ "$mergeable" != MERGEABLE ]; then
+              echo "Waiting for GitHub (mergeable=$mergeable, head=$head)"
+              continue
+            fi
+            if gh pr merge "$PR" --squash --delete-branch --match-head-commit "$tested"; then
+              merged=true
+              break
+            fi
+          done
+          $merged || { echo "::error::GitHub would not merge the PR"; exit 1; }
+
           gh workflow run deploy.yml --ref main
           gh issue comment "$ISSUE" --body "Thanks! This is going live now and will be on https://dg-coaching.vercel.app in about 5 minutes."
           gh issue edit "$ISSUE" --remove-label bot:preview || true
@@ -462,7 +486,7 @@ jobs:
             if [ -n "$REASON" ]; then echo "- Guard: $REASON"; fi
             if [ "$VERIFY" = failure ]; then echo "- Retest on latest main failed: $run_url"; fi
             if [ "$PROD" = failure ]; then echo "- **Prod migration failed** (rolled back, nothing merged): $run_url"; fi
-            if [ "$MERGE" = failure ]; then echo "- Merge or deploy failed (prod migration, if any, was already applied): $run_url"; fi
+            if [ "$MERGE" = failure ]; then echo "- Merge or deploy failed, see the Merge and deploy step (prod migration, if any, was already applied): $run_url"; fi
             if [ -n "$PR" ]; then echo "- PR: $PR"; fi
             echo
             echo "Remove the \`bot:stuck\` label to retry the release (bot:preview stays, so it acts on his approval)."
