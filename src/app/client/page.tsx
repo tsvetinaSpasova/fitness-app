@@ -3,7 +3,8 @@ import { redirect } from "next/navigation";
 import { Avatar } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { getCurrentClient, getProgramme, getWorkoutLogs } from "@/lib/data";
-import { formatDate, isWithinDays, timeOfDayGreeting } from "@/lib/utils";
+import { formatDate, timeOfDayGreeting } from "@/lib/utils";
+import { isInCurrentTrainingWeek } from "@/lib/week";
 import { ChevronRight, CheckCircle2, Clock } from "lucide-react";
 import { copy, fill } from "@/lib/copy";
 
@@ -19,7 +20,8 @@ export default async function ClientWorkoutsPage() {
   ]);
 
   const completedLogs = recentLogs.filter((l) => l.status === "completed");
-  const thisWeek = completedLogs.filter((l) => isWithinDays(l.loggedAt, 7));
+  // Monday–Sunday week: everything resets to not done on Monday.
+  const thisWeek = completedLogs.filter((l) => isInCurrentTrainingWeek(l.loggedAt));
   const completedThisWeek = new Set(thisWeek.map((l) => l.workoutId));
 
   return (
